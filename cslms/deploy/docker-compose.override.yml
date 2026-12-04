@@ -1,0 +1,5 @@
+# Local only: expose PostgreSQL to the host for DBeaver / psql (loopback only).
+services:
+  db:
+    ports:
+      - "127.0.0.1:5434:5432"

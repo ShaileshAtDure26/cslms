@@ -1,0 +1,28 @@
+# Runs `alembic upgrade head` with the OWNER credentials before install/upgrade (RLS and grants live in migrations).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "cslms.name" . }}-migrate-{{ .Release.Revision }}
+  labels:
+    {{- include "cslms.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      {{- include "cslms.podSecurity" . | nindent 6 }}
+      containers:
+        - name: migrate
+          image: {{ .Values.image.api }}
+          command: ["alembic", "upgrade", "head"]
+          {{- include "cslms.env" . | nindent 10 }}
+          {{- include "cslms.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

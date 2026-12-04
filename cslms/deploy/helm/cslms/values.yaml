@@ -1,0 +1,50 @@
+# Images are built from backend/ and frontend/ (see README).
+image:
+  api: registry.example.com/cslms/api:1.0.0-rc1
+  web: registry.example.com/cslms/web:1.0.0-rc1
+  pullPolicy: IfNotPresent
+
+environment: production
+publicUrl: https://cslms.example.com
+
+# Secrets are never placed in values. Create this Secret out-of-band (kubectl, sealed-secrets, external-secrets).
+# Required keys: CSLMS_DATABASE_URL, CSLMS_DATABASE_OWNER_URL, CSLMS_JWT_SECRET, CSLMS_DATA_ENCRYPTION_KEY
+# Optional: CSLMS_VALKEY_URL, CSLMS_SMTP_HOST, CSLMS_SMTP_PORT, CSLMS_SMTP_USERNAME, CSLMS_SMTP_PASSWORD,
+#           CSLMS_INBOUND_MAIL_SECRET (e-mail-to-ticket), ANTHROPIC_API_KEY (AI assistance)
+existingSecret: cslms-secrets
+
+api:
+  replicas: 2                 # ignored when autoscaling is enabled
+  workers: 4                  # uvicorn worker processes per pod (WEB_CONCURRENCY); ~1 per requested CPU
+  resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {memory: 768Mi}}
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilization: 70
+worker:
+  replicas: 1
+  resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 512Mi}}
+web:
+  replicas: 2
+  dnsResolver: kube-dns.kube-system.svc.cluster.local   # cluster DNS service used by nginx to re-resolve the API
+  resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {memory: 128Mi}}
+
+# Attachment volume shared by API pods (RWX), or switch to an S3-compatible store.
+storage:
+  size: 50Gi
+  storageClass: ""
+  accessMode: ReadWriteMany
+
+ingress:
+  enabled: false
+  className: nginx
+  host: cslms.example.com
+  tlsSecret: cslms-tls
+
+# High availability (Phase 8.8)
+availability:
+  pdb:
+    enabled: true
+    minAvailable: 1          # api and web keep at least one pod through node drains / upgrades
+  spreadAcrossNodes: true    # prefer placing api and web replicas on different nodes

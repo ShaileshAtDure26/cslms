@@ -1,0 +1,35 @@
+# Safe to scale: outbox and deliveries use SKIP LOCKED; SLA escalations are idempotent.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cslms.name" . }}-worker
+  labels:
+    {{- include "cslms.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "cslms.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      {{- include "cslms.podSecurity" . | nindent 6 }}
+      containers:
+        - name: worker
+          image: {{ .Values.image.api }}
+          command: ["python", "-m", "app.worker"]
+          {{- include "cslms.env" . | nindent 10 }}
+          {{- include "cslms.containerSecurity" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

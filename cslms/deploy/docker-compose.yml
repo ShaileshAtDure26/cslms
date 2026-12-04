@@ -1,0 +1,163 @@
+# CSLMS single-host stack (NFR-01): `docker compose --env-file .env up -d`
+name: cslms
+services:
+  db:
+    image: postgres:16
+    # NFR-04 RPO < 15 min: continuous WAL archiving, forced segment switch at least every 5 minutes.
+    # For production use pgBackRest (MIT) with off-host repository; this local archive is the baseline.
+    # The archive volume is created root-owned; fix ownership as root, then hand over to the normal entrypoint.
+    entrypoint: ["sh", "-c", "chown postgres:postgres /wal-archive && exec docker-entrypoint.sh \"$$@\"", "--"]
+    # Connection budget: API workers x (pool + overflow) + worker + migrations/CLI must stay below max_connections.
+    # Default: 4 x (10 + 5) + 15 + headroom << 200. Put PgBouncer (transaction mode) in front for larger fleets.
+    command: ["postgres", "-c", "max_connections=200", "-c", "wal_level=replica", "-c", "archive_mode=on",
+              "-c", "archive_command=test ! -f /wal-archive/%f && cp %p /wal-archive/%f",
+              "-c", "archive_timeout=300"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in .env}
+      CSLMS_OWNER_PASSWORD: ${CSLMS_OWNER_PASSWORD:?set in .env}
+      CSLMS_APP_PASSWORD: ${CSLMS_APP_PASSWORD:?set in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - walarchive:/wal-archive
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cslms"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  valkey:            # F-11: BSD-3 Redis-protocol server (not Redis >= 7.4)
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+    restart: unless-stopped
+
+  migrate:
+    build: ../backend
+    command: ["alembic", "upgrade", "head"]
+    environment: &appenv
+      CSLMS_ENVIRONMENT: ${CSLMS_ENVIRONMENT:-production}
+      CSLMS_DATABASE_URL: postgresql+asyncpg://cslms_app:${CSLMS_APP_PASSWORD}@db:5432/cslms
+      CSLMS_DATABASE_OWNER_URL: postgresql+asyncpg://cslms_owner:${CSLMS_OWNER_PASSWORD}@db:5432/cslms
+      CSLMS_VALKEY_URL: redis://valkey:6379/0
+      CSLMS_JWT_SECRET: ${CSLMS_JWT_SECRET:?set in .env}
+      CSLMS_DATA_ENCRYPTION_KEY: ${CSLMS_DATA_ENCRYPTION_KEY:?set in .env}
+      CSLMS_SMTP_HOST: ${CSLMS_SMTP_HOST:-}
+      CSLMS_SMTP_PORT: ${CSLMS_SMTP_PORT:-25}
+      CSLMS_MAIL_FROM: ${CSLMS_MAIL_FROM:-cslms@localhost}
+      CSLMS_PORTAL_BASE_URL: ${CSLMS_PUBLIC_URL:-http://localhost:8080}
+      # Dev/test only (refused when CSLMS_ENVIRONMENT=production): lets the local mock IdP use plain http.
+      CSLMS_SSO_ALLOW_INSECURE_ISSUERS: ${CSLMS_SSO_ALLOW_INSECURE_ISSUERS:-false}
+      # Phase 9.5 e-mail-to-ticket (disabled while the secret is empty)
+      CSLMS_INBOUND_MAIL_SECRET: ${CSLMS_INBOUND_MAIL_SECRET:-}
+      CSLMS_INBOUND_DEFAULT_PROJECT: ${CSLMS_INBOUND_DEFAULT_PROJECT:-}
+      # Phase 9.6 AI assistance (also needs Admin > Settings > AI and per-organisation consent)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CSLMS_STORAGE_PATH: /app/var/storage
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    build: ../backend
+    environment:
+      <<: *appenv
+      WEB_CONCURRENCY: ${CSLMS_API_WORKERS:-4}
+    volumes:
+      - storage:/app/var/storage
+    # Not published: all traffic enters through `web` (TLS terminates in front of it).
+    expose: ["8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  worker:            # outbox -> notifications/webhooks, SLA escalations (NOT-01, SLA-03)
+    build: ../backend
+    command: ["python", "-m", "app.worker"]
+    environment: *appenv
+    healthcheck:       # the image's HTTP check is for the API; the worker has no port
+      test: ["CMD", "python", "-c", "import os,sys; sys.exit(0 if os.path.exists('/proc/1') else 1)"]
+      interval: 30s
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  web:               # portal + workspace SPA, reverse-proxies /api to the API
+    build: ../frontend
+    ports:
+      - "${CSLMS_WEB_PORT:-8080}:8080"
+    environment:
+      CSLMS_API_UPSTREAM: api:8000
+    depends_on: [api]
+    read_only: true
+    tmpfs: [/tmp, /var/cache/nginx, /var/run, "/etc/nginx/conf.d:uid=101,gid=101,mode=0755"]
+    restart: unless-stopped
+
+  mailpit:           # dev-only SMTP catcher (MIT): docker compose --profile dev up
+    image: axllent/mailpit:v1.21
+    profiles: ["dev"]
+    ports: ["8025:8025"]
+
+  offsite:           # NFR-04 off-host copies: WAL archive + base backups -> any S3-compatible bucket (rclone, MIT).
+    # Enable with `--profile offsite` and CSLMS_OFFSITE_* settings. --immutable: an object, once written, is never
+    # overwritten or deleted by this job (pair with bucket object-lock / versioning for tamper resistance).
+    image: rclone/rclone:1.68.2
+    profiles: ["offsite"]
+    restart: unless-stopped
+    read_only: true
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          rclone copy /wal-archive offsite:$${CSLMS_OFFSITE_BUCKET}/wal --immutable --no-update-modtime -q || echo "wal sync failed"
+          rclone copy /backups offsite:$${CSLMS_OFFSITE_BUCKET}/base --immutable --no-update-modtime -q || echo "base sync failed"
+          sleep $${CSLMS_OFFSITE_INTERVAL:-60}
+        done
+    environment:
+      CSLMS_OFFSITE_BUCKET: ${CSLMS_OFFSITE_BUCKET:-cslms-backups}
+      CSLMS_OFFSITE_INTERVAL: ${CSLMS_OFFSITE_INTERVAL:-60}
+      RCLONE_CONFIG_OFFSITE_TYPE: s3
+      RCLONE_CONFIG_OFFSITE_PROVIDER: ${CSLMS_OFFSITE_PROVIDER:-Other}
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${CSLMS_OFFSITE_ENDPOINT:-http://objectstore:8333}
+      RCLONE_CONFIG_OFFSITE_REGION: ${CSLMS_OFFSITE_REGION:-us-east-1}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${CSLMS_OFFSITE_ACCESS_KEY:-dev}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${CSLMS_OFFSITE_SECRET_KEY:-dev-secret}
+      RCLONE_CONFIG_OFFSITE_FORCE_PATH_STYLE: "true"
+      RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET: "false"
+      RCLONE_CACHE_DIR: /tmp/rclone
+    tmpfs: ["/tmp"]
+    volumes:
+      - walarchive:/wal-archive:ro
+      - ${CSLMS_BACKUP_DIR:-../backups}:/backups:ro
+
+  objectstore:       # dev-only S3-compatible store (SeaweedFS, Apache-2.0) to rehearse off-host backups locally.
+    image: chrislusf/seaweedfs:3.80
+    profiles: ["dev"]
+    command: ["server", "-s3", "-dir=/data", "-s3.port=8333"]
+    ports: ["8333:8333"]
+    volumes:
+      - objectstore:/data
+
+  mock-idp:          # dev-only OpenID Connect provider (MIT) for trying single sign-on locally.
+    # Issuer for an organisation: http://host.docker.internal:8090/<any-name>; client id/secret: any values.
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    profiles: ["dev"]
+    ports: ["8090:8090"]
+    environment:
+      SERVER_PORT: "8090"
+      JSON_CONFIG: '{"interactiveLogin": true}'
+
+volumes:
+  pgdata:
+  walarchive:
+  objectstore:
+  storage:
