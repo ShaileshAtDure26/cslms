@@ -1,18 +1,18 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, NavLink, Route, Routes, useLocation } from "react-router-dom";
-import "../shared/styles.css";
-import { AuthProvider, can, useAuth } from "../shared/auth";
-import { DashboardView } from "../shared/DashboardView";
-import { MfaEnrol, publicPage, useBranding } from "../shared/account";
-import { AccountPage } from "../shared/AccountPage";
-import { OrganizationPage } from "./OrganizationPage";
-import { ArticlePage, HelpCenterPage } from "../shared/kb";
-import { LoginScreen, NotificationBell, Spinner } from "../shared/ui";
-import { NewRequestPage } from "./NewRequestPage";
-import { RequestDetailPage } from "./RequestDetailPage";
-import { ReleaseNotesPage } from "./ReleaseNotesPage";
-import { RequestsPage } from "./RequestsPage";
+import "../shared/styles/styles.css";
+import { AuthProvider, can, useAuth } from "../shared/auth/auth";
+import { DashboardView } from "../shared/pages/DashboardView";
+import { MfaEnrol, publicPage, useBranding } from "../shared/auth/AccountFlows";
+import { AccountPage } from "../shared/pages/AccountPage";
+import { OrganizationPage } from "./pages/OrganizationPage";
+import { ArticlePage, HelpCenterPage } from "../shared/pages/KnowledgeBase";
+import { LoginScreen, NotificationBell, Spinner } from "../shared/components/ui";
+import { NewRequestPage } from "./pages/NewRequestPage";
+import { RequestDetailPage } from "./pages/RequestDetailPage";
+import { ReleaseNotesPage } from "./pages/ReleaseNotesPage";
+import { RequestsPage } from "./pages/RequestsPage";
 
 function Shell() {
   const { state, signOut, reload } = useAuth();

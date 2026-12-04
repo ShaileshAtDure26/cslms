@@ -1,7 +1,7 @@
 # CSLMS — Specification Revalidation (v2.0-FINAL, 20 Nov 2026)
 
 Source: `cslms_master_functional_and_technical_specification 20112026.md` (the **governing spec**).
-Cross-checked against: Phase 0 pack (`CSLMS Phase 0/docs`, 4 Nov 2026: ADR-0001…0018, decisions log, data model).
+Cross-checked against: Phase 0 pack (`docs/phase-0-design/` at the repository root, 4 Nov 2026: ADR-0001…0018, decisions log, data model).
 
 Each finding has a **resolution that is implemented in code**. A resolution marked *(PO)* also needs Product Owner sign-off. It is implemented now as the default and can be changed.
 

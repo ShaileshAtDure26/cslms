@@ -41,10 +41,10 @@ CSLMS is one **modular monolith**. A single FastAPI application is split into mo
 
 | Layer | Technology |
 |---|---|
-| API | Python 3.12, FastAPI 0.115, Pydantic 2, SQLAlchemy 2.0 (async), asyncpg |
+| API | Python 3.12+, FastAPI 0.165, Pydantic 2, SQLAlchemy 2.0 (async), asyncpg |
 | Database | PostgreSQL 16 with row-level security (RLS), Alembic migrations written as plain SQL |
 | Cache / rate limit | Valkey 8 (Redis protocol), optional in development |
-| Frontend | React 18, TypeScript, Vite, react-router 7. No UI framework: shared components in `frontend/src/shared/ui.tsx`, styles in `styles.css` |
+| Frontend | React 18, TypeScript, Vite, react-router 7. No UI framework: shared components in `frontend/src/shared/components/ui.tsx`, styles in `frontend/src/shared/styles/styles.css` |
 | Web tier | nginx (`frontend/nginx.conf`): static files, security headers, reverse proxy |
 | Packaging | Docker Compose (`deploy/docker-compose.yml`), Helm chart (`deploy/helm/cslms`) |
 | Tests | pytest + httpx against a real PostgreSQL. Vitest for frontend units |
@@ -81,9 +81,12 @@ cslms/
 │   │   └── sqlfile.py         run_sql_file() helper
 │   └── tests/                 integration tests per phase + isolation + unit
 ├── frontend/
-│   ├── src/portal/            customer SPA (served at /portal/)
-│   ├── src/workspace/         staff SPA (served at /workspace/), admin pages in workspace/admin/
-│   ├── src/shared/            API client, auth, UI kit, types, shared widgets
+│   ├── src/portal/            customer SPA (served at /portal/): main.tsx + pages/
+│   ├── src/workspace/         staff SPA (served at /workspace/): main.tsx, pages/ (admin in pages/admin/), components/
+│   ├── src/shared/            code used by both SPAs:
+│   │                          api/ (client, DTO types) · auth/ (session, invite/reset/MFA flows) ·
+│   │                          components/ (UI kit, Markdown, charts, custom fields) · hooks/ · utils/ ·
+│   │                          pages/ (account, dashboard, help center) · styles/
 │   └── nginx.conf
 ├── deploy/                    docker-compose.yml, .env, helm/, postgres/init, scripts/ (backup, restore, loadtest)
 └── docs/                      this guide and the design documents
@@ -328,7 +331,7 @@ Because events carry only IDs, a notification can never leak content the recipie
 
 - Password login → Argon2id check (unknown users get a dummy hash to equalise timing) → lockout after 5 failures.
 - The access JWT lasts 15 minutes and **is held in browser memory only**. The refresh token is an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth`. It is rotated on every use, and reusing an old one revokes the whole token family.
-- `frontend/src/shared/api.ts` refreshes once on a 401 (single-flight) and retries.
+- `frontend/src/shared/api/api.ts` refreshes once on a 401 (single-flight) and retries.
 - SSO: per-organization OIDC or SAML. When SSO is on, passwords are disabled for that organization.
 - CI/CD uses service-account tokens: `Authorization: Bearer cslms_pat_…`.
 
@@ -354,13 +357,13 @@ Two SPAs built from one Vite project, sharing `src/shared`:
 | App | Base path | Entry | Pages |
 |---|---|---|---|
 | Customer portal | `/portal/` | `src/portal/main.tsx` | Requests list, new request, request detail, release notes, help center, overview dashboard, organization (customer managers), account |
-| Staff workspace | `/workspace/` | `src/workspace/main.tsx` | Triage queue, search, backlog, time, board, CCB, QA, knowledge, releases, dashboard, ticket page, admin (`workspace/admin/*`), account |
+| Staff workspace | `/workspace/` | `src/workspace/main.tsx` | Triage queue, search, backlog, time, board, CCB, QA, knowledge, releases, dashboard, ticket page, admin (`workspace/pages/admin/*`), account |
 
 Conventions:
-- **API calls:** `api<T>(path, { method, json })` from `shared/api.ts`. Errors are thrown as `ApiError` carrying the problem+json body. Show them with `<ErrorBanner error={…} />`.
-- **Data loading:** `useAsync(fn, deps)` from `shared/ui.tsx` returns `{ data, error, loading, reload }`.
-- **Types:** shared DTO types are in `shared/types.ts`. Keep them in line with the Pydantic schemas.
-- **Display helpers:** `shared/format.ts`, for example `statusName()`, which applies project status labels.
+- **API calls:** `api<T>(path, { method, json })` from `shared/api/api.ts`. Errors are thrown as `ApiError` carrying the problem+json body. Show them with `<ErrorBanner error={…} />`.
+- **Data loading:** `useAsync(fn, deps)` from `shared/components/ui.tsx` returns `{ data, error, loading, reload }`.
+- **Types:** shared DTO types are in `shared/api/types.ts`. Keep them in line with the Pydantic schemas.
+- **Display helpers:** `shared/utils/format.ts`, for example `statusName()`, which applies project status labels.
 - **Never** store tokens in localStorage or sessionStorage.
 - The UI hides actions the user can't perform, but **the API is the authority**. Every rule must be enforced server-side.
 
@@ -383,7 +386,7 @@ Conventions:
 2. Register the router in `create_app()` in `backend/app/main.py`.
 3. Add the tables in a new migration (§9.4).
 4. Add new permissions to `PERMISSIONS` and the relevant `ROLES` in `core/rbac.py`, and seed them into the `permissions` / `role_permissions` tables in the same migration.
-5. Add a page under `frontend/src/workspace/` and a `<Route>` in `workspace/main.tsx`, and a portal page if customers use it.
+5. Add a page under `frontend/src/workspace/pages/` and a `<Route>` in `workspace/main.tsx`, and a portal page if customers use it.
 
 ### 9.3 Change the workflow
 
